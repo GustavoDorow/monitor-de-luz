@@ -1,5 +1,6 @@
 // IP do backend
 const API = 'http://192.168.0.31:5000';
+const WS = API.replace('http', 'ws') + '/ws/app';
 
 // Logging
 export async function buscarLeituras() {
@@ -21,4 +22,34 @@ export async function salvarConfig(config) {
     body: JSON.stringify(config),
   });
   if (!resposta.ok) throw new Error((await resposta.json()).erro);
+}
+
+// Tempo real; reconecta em 2 s
+export function conectarWebSocket({ aoConectar, aoDesconectar, aoReceberConfig, aoReceberLeitura }) {
+  let ws;
+  let timer;
+  let encerrado = false;
+
+  function conectar() {
+    ws = new WebSocket(WS);
+    ws.onopen = aoConectar;
+    ws.onmessage = (evento) => {
+      const { tipo, dados } = JSON.parse(evento.data);
+      if (tipo === 'config') aoReceberConfig(dados);
+      if (tipo === 'leitura') aoReceberLeitura(dados);
+    };
+    ws.onclose = () => {
+      if (encerrado) return;
+      aoDesconectar();
+      timer = setTimeout(conectar, 2000);
+    };
+  }
+
+  conectar();
+
+  return () => {
+    encerrado = true;
+    clearTimeout(timer);
+    ws.close();
+  };
 }

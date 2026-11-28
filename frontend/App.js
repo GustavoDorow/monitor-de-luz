@@ -1,36 +1,48 @@
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { buscarConfig, buscarLeituras, salvarConfig } from './api';
+import { buscarConfig, buscarLeituras, conectarWebSocket, salvarConfig } from './api';
 
 const SONS = ['ambulancia', 'policia', 'alarme', 'robo'];
 const SEM_CONEXAO = 'Sem conexão com o backend';
 
 export default function App() {
   const [leituras, setLeituras] = useState([]);
+  const [atual, setAtual] = useState(null);
   const [luzMinima, setLuzMinima] = useState(20);
   const [som, setSom] = useState('ambulancia');
   const [mensagem, setMensagem] = useState('');
 
-  // Carrega dados ao abrir
+  // Dados iniciais + tempo real
   useEffect(() => {
-    buscarConfig()
-      .then((config) => {
-        setLuzMinima(config.luzMinima);
-        setSom(config.som);
-      })
-      .catch(() => setMensagem(SEM_CONEXAO));
+    function mostrarConfig(config) {
+      setLuzMinima(config.luzMinima);
+      setSom(config.som);
+    }
 
-    const atualizar = () =>
+    function carregar() {
+      buscarConfig()
+        .then(mostrarConfig)
+        .catch(() => setMensagem(SEM_CONEXAO));
       buscarLeituras()
         .then((dados) => {
           setLeituras(dados);
-          setMensagem((m) => (m === SEM_CONEXAO ? '' : m));
+          setAtual(dados[0] ?? null);
         })
         .catch(() => setMensagem(SEM_CONEXAO));
+    }
 
-    atualizar();
-    const timer = setInterval(atualizar, 2000); // A cada 2 s
-    return () => clearInterval(timer);
+    return conectarWebSocket({
+      aoConectar: () => {
+        setMensagem('');
+        carregar();
+      },
+      aoDesconectar: () => setMensagem(SEM_CONEXAO),
+      aoReceberConfig: mostrarConfig,
+      aoReceberLeitura: (nova) => {
+        setAtual(nova);
+        if (nova.salva) setLeituras((antigas) => [nova, ...antigas].slice(0, 20));
+      },
+    });
   }, []);
 
   function salvar() {
@@ -38,8 +50,6 @@ export default function App() {
       .then(() => setMensagem('Configuração salva'))
       .catch((erro) => setMensagem(`Erro: ${erro.message}`));
   }
-
-  const atual = leituras[0];
 
   return (
     <ScrollView style={styles.tela}>

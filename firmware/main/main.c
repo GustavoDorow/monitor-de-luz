@@ -10,7 +10,7 @@
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "esp_netif.h"
-#include "esp_http_client.h"
+#include "esp_websocket_client.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "nvs_flash.h"
@@ -20,14 +20,17 @@
 #define PIN_BUZZER  25
 #define LUZ_CANAL   ADC_CHANNEL_6    // GPIO 34
 
+static const char *SONS[] = { "ambulancia", "policia", "alarme", "robo" };
+
 // Config vinda do backend
-static int  luz_minima = 20;
-static char som[16]    = "ambulancia";
+static volatile int  luz_minima = 20;
+static volatile int  som = 0;
+static volatile bool alarme = false;
 
 static adc_oneshot_unit_handle_t adc;
+static esp_websocket_client_handle_t ws;
 
 // Sensor de luz
-
 static void sensor_init(void) {
     adc_oneshot_unit_init_cfg_t unidade = { .unit_id = ADC_UNIT_1 };
     adc_oneshot_new_unit(&unidade, &adc);
@@ -43,7 +46,6 @@ static int ler_luz(void) {
 }
 
 // Buzzer
-
 static void buzzer_init(void) {
     ledc_timer_config_t timer = {
         .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_10_BIT,
@@ -57,12 +59,10 @@ static void buzzer_init(void) {
     ledc_channel_config(&canal);
 }
 
-// Toca frequência por ms
-static void tocar(int freq_hz, int ms) {
+static void ligar(int freq_hz) {
     ledc_set_freq(LEDC_LOW_SPEED_MODE, LEDC_TIMER_0, freq_hz);
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 512);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
-    vTaskDelay(pdMS_TO_TICKS(ms));
 }
 
 static void silencio(void) {
@@ -70,39 +70,61 @@ static void silencio(void) {
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }
 
+// Espera ms; para se o alarme desligar ou o som mudar
+static bool esperar(int ms, int s) {
+    while (ms > 0) {
+        if (!alarme || som != s) return false;
+        int passo = ms < 20 ? ms : 20;
+        vTaskDelay(pdMS_TO_TICKS(passo));
+        ms -= passo;
+    }
+    return true;
+}
+
+static bool tocar(int freq_hz, int ms, int s) {
+    ligar(freq_hz);
+    return esperar(ms, s);
+}
+
 // Sons (~1 s cada)
-static void som_ambulancia(void) {
-    tocar(1300, 400);
-    tocar(1750, 400);
+static void som_ambulancia(int s) {
+    if (tocar(1300, 400, s)) tocar(1750, 400, s);
 }
 
-static void som_policia(void) {
-    for (int f = 1000; f <= 2500; f += 50) tocar(f, 15);
-    for (int f = 2500; f >= 1000; f -= 50) tocar(f, 15);
+static void som_policia(int s) {
+    for (int f = 1000; f <= 2500; f += 50) if (!tocar(f, 15, s)) return;
+    for (int f = 2500; f >= 1000; f -= 50) if (!tocar(f, 15, s)) return;
 }
 
-static void som_alarme(void) {
+static void som_alarme(int s) {
     for (int i = 0; i < 4; i++) {
-        tocar(2500, 100);
+        if (!tocar(2500, 100, s)) return;
         silencio();
-        vTaskDelay(pdMS_TO_TICKS(100));
+        if (!esperar(100, s)) return;
     }
 }
 
-static void som_robo(void) {
-    for (int i = 0; i < 10; i++) tocar(1000 + esp_random() % 2500, 80);
+static void som_robo(int s) {
+    for (int i = 0; i < 10; i++) if (!tocar(1000 + esp_random() % 2500, 80, s)) return;
 }
 
-static void tocar_som_escolhido(void) {
-    if      (strcmp(som, "policia") == 0) som_policia();
-    else if (strcmp(som, "alarme")  == 0) som_alarme();
-    else if (strcmp(som, "robo")    == 0) som_robo();
-    else                                  som_ambulancia();
-    silencio();
+// Task do buzzer
+static void tarefa_buzzer(void *arg) {
+    while (1) {
+        int s = som;
+        if (alarme) {
+            if      (s == 1) som_policia(s);
+            else if (s == 2) som_alarme(s);
+            else if (s == 3) som_robo(s);
+            else             som_ambulancia(s);
+            silencio();
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+    }
 }
 
 // Wi-Fi
-
 static EventGroupHandle_t eventos_wifi;
 #define WIFI_CONECTADO BIT0
 
@@ -143,47 +165,47 @@ static void wifi_conectar(void) {
     xEventGroupWaitBits(eventos_wifi, WIFI_CONECTADO, false, true, portMAX_DELAY);
 }
 
-// Backend (HTTP)
+// Backend (WebSocket)
 
-// GET /config
-static void buscar_config(void) {
-    esp_http_client_config_t cfg = { .url = BACKEND_URL "/config", .timeout_ms = 3000 };
-    esp_http_client_handle_t cliente = esp_http_client_init(&cfg);
-
-    char corpo[128] = { 0 };
-    if (esp_http_client_open(cliente, 0) == ESP_OK) {
-        esp_http_client_fetch_headers(cliente);
-        esp_http_client_read(cliente, corpo, sizeof(corpo) - 1);
-    }
-    esp_http_client_cleanup(cliente);
-
-    // Lê campos do JSON
-    char *p = strstr(corpo, "\"luzMinima\":");
+// Recebe config: {"luzMinima":20,"som":"ambulancia"}
+static void receber_config(const char *texto) {
+    char *p = strstr(texto, "\"luzMinima\":");
     if (p) luz_minima = atoi(p + strlen("\"luzMinima\":"));
-    p = strstr(corpo, "\"som\":\"");
-    if (p) sscanf(p + strlen("\"som\":\""), "%15[^\"]", som);
 
-    if (corpo[0]) printf("Config: luzMinima=%d%% som=%s\n", luz_minima, som);
-    else          printf("Falha ao buscar config (backend ligado?)\n");
+    char nome[16] = "";
+    p = strstr(texto, "\"som\":\"");
+    if (p) sscanf(p + strlen("\"som\":\""), "%15[^\"]", nome);
+    for (int i = 0; i < 4; i++) if (strcmp(nome, SONS[i]) == 0) som = i;
+
+    printf("Config: luzMinima=%d%% som=%s\n", luz_minima, SONS[som]);
 }
 
-// POST /leituras
-static void enviar_leitura(int luz, bool alarme) {
+static void ao_evento_ws(void *arg, esp_event_base_t base, int32_t id, void *evento) {
+    esp_websocket_event_data_t *dados = evento;
+    if (id == WEBSOCKET_EVENT_CONNECTED) {
+        printf("WebSocket conectado\n");
+    } else if (id == WEBSOCKET_EVENT_DATA && dados->op_code == 0x01) {
+        char texto[128];
+        int n = dados->data_len < 127 ? dados->data_len : 127;
+        memcpy(texto, dados->data_ptr, n);
+        texto[n] = '\0';
+        receber_config(texto);
+    }
+}
+
+static void ws_conectar(void) {
+    esp_websocket_client_config_t cfg = { .uri = BACKEND_WS, .reconnect_timeout_ms = 2000 };
+    ws = esp_websocket_client_init(&cfg);
+    esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, ao_evento_ws, NULL);
+    esp_websocket_client_start(ws);
+}
+
+// Envia leitura: {"luz":75,"alarme":false}
+static bool enviar_leitura(int luz, bool tocando) {
+    if (!esp_websocket_client_is_connected(ws)) return false;
     char json[64];
-    snprintf(json, sizeof(json), "{\"luz\":%d,\"alarme\":%s}", luz, alarme ? "true" : "false");
-
-    esp_http_client_config_t cfg = {
-        .url = BACKEND_URL "/leituras", .method = HTTP_METHOD_POST, .timeout_ms = 3000,
-    };
-    esp_http_client_handle_t cliente = esp_http_client_init(&cfg);
-    esp_http_client_set_header(cliente, "Content-Type", "application/json");
-    esp_http_client_set_post_field(cliente, json, strlen(json));
-
-    if (esp_http_client_perform(cliente) == ESP_OK)
-        printf("Enviado %s -> %d\n", json, esp_http_client_get_status_code(cliente));
-    else
-        printf("Falha ao enviar leitura (backend ligado?)\n");
-    esp_http_client_cleanup(cliente);
+    int n = snprintf(json, sizeof(json), "{\"luz\":%d,\"alarme\":%s}", luz, tocando ? "true" : "false");
+    return esp_websocket_client_send_text(ws, json, n, pdMS_TO_TICKS(500)) >= 0;
 }
 
 // Loop principal
@@ -193,24 +215,30 @@ void app_main(void) {
     buzzer_init();
     sensor_init();
     wifi_conectar();
-    tocar(2000, 60); silencio();             // Bip: conectou
+    ligar(2000); vTaskDelay(pdMS_TO_TICKS(60)); silencio();   // Bip: conectou
+    ws_conectar();
+    xTaskCreate(tarefa_buzzer, "buzzer", 3072, NULL, 5, NULL);
 
-    int64_t ultima_config = -100000, ultimo_envio = -100000;
+    int64_t ultimo_envio = -100000;
+    int ultima_luz = -100;
+    bool ultimo_alarme = false;
 
     while (1) {
-        int  luz    = ler_luz();
-        bool alarme = luz < luz_minima;
+        int luz = ler_luz();
+        alarme = luz < luz_minima;
 
-        if (agora_ms() - ultima_config >= 5000) {
-            buscar_config();
-            ultima_config = agora_ms();
-        }
-        if (agora_ms() - ultimo_envio >= 2000) {
-            enviar_leitura(luz, alarme);
-            ultimo_envio = agora_ms();
-        }
+        int64_t desde_envio = agora_ms() - ultimo_envio;
+        bool mudou_alarme = alarme != ultimo_alarme;
+        bool mudou_luz = abs(luz - ultima_luz) >= 5 && desde_envio >= 500;
 
-        if (alarme) tocar_som_escolhido();
-        else        vTaskDelay(pdMS_TO_TICKS(200));
+        // Envia se mudou ou a cada 2 s
+        if (mudou_alarme || mudou_luz || desde_envio >= 2000) {
+            if (enviar_leitura(luz, alarme)) {
+                ultima_luz = luz;
+                ultimo_alarme = alarme;
+                ultimo_envio = agora_ms();
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
 }

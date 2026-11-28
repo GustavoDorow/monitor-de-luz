@@ -6,6 +6,11 @@ from flask import Flask, jsonify, request
 app = Flask(__name__)
 BANCO = "registros.db"
 
+# Regras para salvar
+INTERVALO_MAXIMO = 60
+INTERVALO_MINIMO = 5
+VARIACAO_MINIMA = 15
+
 
 def conectar():
     con = sqlite3.connect(BANCO)
@@ -24,6 +29,17 @@ def criar_tabela():
         )
 
 
+def deve_salvar(ultima, luz, alarme, agora):
+    if ultima is None:
+        return True
+    if bool(ultima["alarme"]) != alarme:
+        return True
+    segundos = (agora - datetime.fromisoformat(ultima["data_hora"])).total_seconds()
+    if segundos >= INTERVALO_MAXIMO:
+        return True
+    return abs(luz - ultima["luz"]) >= VARIACAO_MINIMA and segundos >= INTERVALO_MINIMO
+
+
 @app.post("/leituras")
 def registrar_leitura():
     dados = request.get_json()
@@ -33,13 +49,20 @@ def registrar_leitura():
     if not isinstance(luz, int):
         return jsonify({"erro": "luz deve ser um inteiro"}), 400
 
-    data_hora = datetime.now().isoformat(timespec="seconds")
+    agora = datetime.now().replace(microsecond=0)
     with conectar() as con:
-        con.execute(
-            "INSERT INTO leituras (luz, alarme, data_hora) VALUES (?, ?, ?)",
-            (luz, int(alarme), data_hora),
-        )
-    return jsonify({"luz": luz, "alarme": alarme, "dataHora": data_hora}), 201
+        ultima = con.execute(
+            "SELECT luz, alarme, data_hora FROM leituras ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        salva = deve_salvar(ultima, luz, alarme, agora)
+        if salva:
+            con.execute(
+                "INSERT INTO leituras (luz, alarme, data_hora) VALUES (?, ?, ?)",
+                (luz, int(alarme), agora.isoformat()),
+            )
+
+    leitura = {"luz": luz, "alarme": alarme, "dataHora": agora.isoformat(), "salva": salva}
+    return jsonify(leitura), 201 if salva else 200
 
 
 @app.get("/leituras")

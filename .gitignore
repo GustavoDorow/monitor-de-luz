@@ -15,3 +15,5 @@ frontend/node_modules/
 frontend/.expo/
 frontend/dist/
 extras/app-template/
+firmware/managed_components/
+backend/*.db-journal
