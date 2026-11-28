@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "author": "Projeto Final INE5670",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "wokwi-breadboard", "id": "bb1", "top": -60, "left": 160, "attrs": {} },
+    { "type": "board-esp32-devkit-c-v4", "id": "esp", "top": 260, "left": 20, "attrs": {} },
+    { "type": "wokwi-buzzer", "id": "bz1", "top": -200, "left": 420, "attrs": { "volume": "0.3" } },
+    { "type": "wokwi-photoresistor-sensor", "id": "ldr1", "top": -200, "left": 560, "attrs": {} }
+  ],
+  "connections": [
+    [ "esp:TX", "$serialMonitor:RX", "", [] ],
+    [ "esp:RX", "$serialMonitor:TX", "", [] ],
+
+    [ "esp:3V3", "bb1:tp.1", "red", [] ],
+    [ "esp:GND.1", "bb1:tn.1", "black", [] ],
+
+    [ "bz1:1", "bb1:tn.5", "black", [] ],
+    [ "bz1:2", "bb1:20t.a", "yellow", [] ],
+    [ "esp:25", "bb1:20t.b", "orange", [] ],
+
+    [ "ldr1:VCC", "bb1:tp.10", "red", [] ],
+    [ "ldr1:GND", "bb1:tn.10", "black", [] ],
+    [ "ldr1:AO", "bb1:25t.a", "green", [] ],
+    [ "esp:34", "bb1:25t.b", "blue", [] ]
+  ],
+  "dependencies": {}
+}
