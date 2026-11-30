@@ -4,6 +4,7 @@
   "main": "index.js",
   "dependencies": {
     "expo": "~58.1.0",
+    "expo-constants": "~58.0.16",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-native": "0.88.1",

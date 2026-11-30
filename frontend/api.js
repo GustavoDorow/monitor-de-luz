@@ -1,5 +1,8 @@
-// IP do backend
-const API = 'http://192.168.0.31:5000';
+import Constants from 'expo-constants';
+
+// Backend roda no mesmo PC do Expo: usa o IP dele
+const IP = Constants.expoConfig?.hostUri?.split(':')[0] ?? 'localhost';
+const API = `http://${IP}:5000`;
 const WS = API.replace('http', 'ws') + '/ws/app';
 
 // Logging

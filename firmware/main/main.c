@@ -11,6 +11,7 @@
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_websocket_client.h"
+#include "mdns.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "nvs_flash.h"
@@ -193,8 +194,21 @@ static void ao_evento_ws(void *arg, esp_event_base_t base, int32_t id, void *eve
     }
 }
 
+// Acha o IP do PC via mDNS e monta a URI
+static void resolver_uri(char *uri, size_t tam) {
+    esp_ip4_addr_t ip;
+    mdns_init();
+    while (mdns_query_a(BACKEND_HOST, 2000, &ip) != ESP_OK) {
+        printf("Procurando %s.local...\n", BACKEND_HOST);
+    }
+    snprintf(uri, tam, "ws://" IPSTR ":5000/ws/esp", IP2STR(&ip));
+    printf("Backend: %s\n", uri);
+}
+
 static void ws_conectar(void) {
-    esp_websocket_client_config_t cfg = { .uri = BACKEND_WS, .reconnect_timeout_ms = 2000 };
+    static char uri[128];
+    resolver_uri(uri, sizeof(uri));
+    esp_websocket_client_config_t cfg = { .uri = uri, .reconnect_timeout_ms = 2000 };
     ws = esp_websocket_client_init(&cfg);
     esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, ao_evento_ws, NULL);
     esp_websocket_client_start(ws);
