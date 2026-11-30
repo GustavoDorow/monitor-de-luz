@@ -7,8 +7,10 @@ Projeto final de INE5670 (UFSC): ESP32 com sensor de luz e buzzer, backend em Fl
 ```bash
 cd backend
 python -m venv .venv && .venv/bin/pip install -r requirements.txt   # só na primeira vez
-./iniciar.sh                      # gateway na porta 5000
+.venv/bin/python gateway.py       # gateway na porta 5000; sobe Controle (5001) e Logging (5002)
 ```
+
+Ctrl+C encerra os três serviços.
 
 ## App
 

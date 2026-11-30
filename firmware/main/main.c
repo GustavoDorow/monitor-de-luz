@@ -12,6 +12,7 @@
 #include "esp_netif.h"
 #include "esp_websocket_client.h"
 #include "mdns.h"
+#include "cJSON.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "nvs_flash.h"
@@ -169,15 +170,21 @@ static void wifi_conectar(void) {
 // Backend (WebSocket)
 
 // Recebe config: {"luzMinima":20,"som":"ambulancia"}
-static void receber_config(const char *texto) {
-    char *p = strstr(texto, "\"luzMinima\":");
-    if (p) luz_minima = atoi(p + strlen("\"luzMinima\":"));
+static void receber_config(const char *texto, size_t tamanho) {
+    cJSON *raiz = cJSON_ParseWithLength(texto, tamanho);
+    if (raiz == NULL) return;   // JSON inválido: mantém a config atual
 
-    char nome[16] = "";
-    p = strstr(texto, "\"som\":\"");
-    if (p) sscanf(p + strlen("\"som\":\""), "%15[^\"]", nome);
-    for (int i = 0; i < 4; i++) if (strcmp(nome, SONS[i]) == 0) som = i;
+    cJSON *luz = cJSON_GetObjectItem(raiz, "luzMinima");
+    if (cJSON_IsNumber(luz)) luz_minima = luz->valueint;
 
+    cJSON *nome = cJSON_GetObjectItem(raiz, "som");
+    if (cJSON_IsString(nome)) {
+        for (int i = 0; i < 4; i++) {
+            if (strcmp(nome->valuestring, SONS[i]) == 0) som = i;
+        }
+    }
+
+    cJSON_Delete(raiz);   // libera a memória do parse
     printf("Config: luzMinima=%d%% som=%s\n", luz_minima, SONS[som]);
 }
 
@@ -185,12 +192,8 @@ static void ao_evento_ws(void *arg, esp_event_base_t base, int32_t id, void *eve
     esp_websocket_event_data_t *dados = evento;
     if (id == WEBSOCKET_EVENT_CONNECTED) {
         printf("WebSocket conectado\n");
-    } else if (id == WEBSOCKET_EVENT_DATA && dados->op_code == 0x01) {
-        char texto[128];
-        int n = dados->data_len < 127 ? dados->data_len : 127;
-        memcpy(texto, dados->data_ptr, n);
-        texto[n] = '\0';
-        receber_config(texto);
+    } else if (id == WEBSOCKET_EVENT_DATA && dados->op_code == 0x01) {   // 0x01 = texto
+        receber_config(dados->data_ptr, dados->data_len);
     }
 }
 
@@ -222,7 +225,7 @@ static bool enviar_leitura(int luz, bool tocando) {
     return esp_websocket_client_send_text(ws, json, n, pdMS_TO_TICKS(500)) >= 0;
 }
 
-// Loop principal
+
 static int64_t agora_ms(void) { return esp_timer_get_time() / 1000; }
 
 void app_main(void) {

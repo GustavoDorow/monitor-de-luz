@@ -1,5 +1,9 @@
 # API Gateway (5000)
+import atexit
 import json
+import os
+import subprocess
+import sys
 import threading
 import requests
 from flask import Flask, Response, request
@@ -131,5 +135,13 @@ def repassar(recurso):
 
 
 if __name__ == "__main__":
+    # Sobe Controle e Logging com o mesmo Python; Ctrl+C encerra os três
+    pasta = os.path.dirname(os.path.abspath(__file__))
+    filhos = [
+        subprocess.Popen([sys.executable, nome], cwd=pasta)
+        for nome in ("controle.py", "logging_servico.py")
+    ]
+    atexit.register(lambda: [p.terminate() for p in filhos])
+
     # Aberto na rede
     app.run(host="0.0.0.0", port=5000)

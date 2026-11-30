@@ -2,3 +2,4 @@ dependencies:
   idf: ">=4.1.0"
   espressif/esp_websocket_client: "*"
   espressif/mdns: "*"
+  espressif/cjson: "^1.7.19"
